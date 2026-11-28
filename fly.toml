@@ -1,0 +1,35 @@
+# fly.toml app configuration file generated for dill-fluxer on 2026-11-28T06:07:26-05:00
+#
+# See https://docs.fly.io/reference/configuration for information about how to use this file.
+#
+
+app = 'dill-fluxer'
+primary_region = 'ord'
+kill_timeout = '2m10s'
+swap_size_mb = 1024
+
+[env]
+  FLUXER_DOMAIN = 'thecafe.moe'
+  FLUXER_EDGE_MODE = 'proxy'
+  FLUXER_INSTALL_METHOD = 'docker'
+
+[[mounts]]
+  source = 'fluxer_data'
+  destination = '/var/lib/fluxer'
+  initial_size = '10gb'
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+
+[[services]]
+  protocol = 'tcp'
+  internal_port = 7881
+
+  [[services.ports]]
+    port = 7881
+
+[[vm]]
+  memory = '1024mb'
+  cpu_kind = 'shared'
+  cpus = 2
