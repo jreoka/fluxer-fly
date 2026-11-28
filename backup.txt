@@ -2,4 +2,4 @@ sudo -u fluxer /opt/fluxer/current/bin/fluxerd backup
 
 ls /var/lib/fluxer/backups
 
-flyctl ssh sftp get /var/lib/fluxer/backups/YOUR_BACKUP_FILENAME.tar.zst .
+flyctl ssh sftp get <path>
