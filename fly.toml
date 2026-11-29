@@ -5,7 +5,6 @@
 
 app = 'dill-fluxer'
 primary_region = 'ord'
-kill_timeout = '2m10s'
 swap_size_mb = 1024
 
 [env]
