@@ -19,3 +19,6 @@ RUN apt-get update \
 ENV PATH="/usr/lib/postgresql/18/bin:${PATH}"
 
 USER fluxer
+
+#ENTRYPOINT ["sleep", "infinity"]
+#CMD []
