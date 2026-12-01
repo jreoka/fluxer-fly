@@ -1,5 +1,3 @@
 sudo -u fluxer /opt/fluxer/current/bin/fluxerd backup
 
-ls /var/lib/fluxer/backups
-
 flyctl ssh sftp get <path>
