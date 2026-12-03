@@ -1,0 +1,94 @@
+name: Daily Fluxer backup
+
+# Once a day (an hour before the update check, so a bad update always has
+# a same-morning backup taken just before it):
+#   1. Run `fluxerd backup` on the Fly machine — one .tar.zst with the
+#      database, uploads, search index, settings and instance keys, written
+#      to /var/lib/fluxer/backups/ on the volume.
+#   2. Pull the newest backup off the machine with flyctl ssh sftp.
+#   3. Upload it as a release in the PRIVATE repo jreoka/fluxer-backups
+#      (this repo is public and a backup contains the database and secret
+#      keys, so backups must never be stored here).
+#   4. Keep only the newest 3 backup releases, and the newest 3 files in
+#      the machine's backups folder.
+#
+# Requires repo secrets:
+#   FLY_API_TOKEN      — Fly deploy token for dill-fluxer (shared with the
+#                        update workflow)
+#   BACKUP_REPO_TOKEN  — fine-grained GitHub token with Contents read/write
+#                        on jreoka/fluxer-backups only
+
+on:
+  schedule:
+    - cron: '17 6 * * *' # daily at 06:17 UTC (~01:17 ET), before the 07:17 update check
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fluxer-backup
+  cancel-in-progress: false
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    env:
+      FLY_APP: dill-fluxer
+      BACKUP_REPO: jreoka/fluxer-backups
+    steps:
+      - name: Set up flyctl
+        uses: superfly/flyctl-actions/setup-flyctl@master
+
+      - name: Take a fresh backup on the machine
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+        run: |
+          flyctl ssh console -a "$FLY_APP" \
+            -C "sudo -u fluxer /opt/fluxer/current/bin/fluxerd backup"
+
+      - name: Download the newest backup
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+        run: |
+          name=$(flyctl ssh console -a "$FLY_APP" -C "ls -t /var/lib/fluxer/backups" \
+            | grep -m 1 '\.tar\.zst' | tr -d '\r' | xargs)
+          if [ -z "$name" ]; then
+            echo "No backup file found in /var/lib/fluxer/backups" >&2
+            exit 1
+          fi
+          echo "Newest backup: $name"
+          flyctl ssh sftp get -a "$FLY_APP" "/var/lib/fluxer/backups/$name" "./$name"
+          test -s "./$name"
+          echo "BACKUP_FILE=$name" >> "$GITHUB_ENV"
+
+      - name: Store it as a release in the private backups repo
+        env:
+          GH_TOKEN: ${{ secrets.BACKUP_REPO_TOKEN }}
+        run: |
+          tag="backup-$(date -u +%Y%m%d-%H%M%S)"
+          gh release create "$tag" "./$BACKUP_FILE" \
+            --repo "$BACKUP_REPO" \
+            --title "Fluxer backup $BACKUP_FILE" \
+            --notes "Automated backup of the dill-fluxer Fly app, taken by the Daily Fluxer backup workflow in jreoka/fluxer-fly."
+
+      - name: Keep only the newest 3 backup releases
+        env:
+          GH_TOKEN: ${{ secrets.BACKUP_REPO_TOKEN }}
+        run: |
+          gh release list --repo "$BACKUP_REPO" --limit 100 \
+            --json tagName,createdAt \
+            --jq 'sort_by(.createdAt) | reverse | .[3:] | .[].tagName' \
+          | while read -r old_tag; do
+              if [ -n "$old_tag" ]; then
+                echo "Deleting old backup release $old_tag"
+                gh release delete "$old_tag" --repo "$BACKUP_REPO" --yes --cleanup-tag
+              fi
+            done
+
+      - name: Keep only the newest 3 backups on the machine
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+        run: |
+          flyctl ssh console -a "$FLY_APP" \
+            -C "ls -t /var/lib/fluxer/backups/*.tar.zst | tail -n +4 | xargs -r rm -f"
