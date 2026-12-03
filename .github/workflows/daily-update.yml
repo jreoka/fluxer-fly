@@ -1,0 +1,84 @@
+name: Daily Fluxer update
+
+# Once a day, check whether the upstream Fluxer image
+# (ghcr.io/fluxerapp/fluxer:latest — the base of the Dockerfile) has moved.
+# Only when it has: redeploy to Fly.io and record the new digest in
+# upstream-digest.txt. Days with no upstream change do nothing, so the
+# server is not restarted needlessly.
+#
+# Requires a repo secret named FLY_API_TOKEN (a Fly deploy token for the
+# dill-fluxer app: `flyctl tokens create deploy -a dill-fluxer`).
+
+on:
+  schedule:
+    - cron: '17 7 * * *' # daily at 07:17 UTC (~03:17 ET)
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: fluxer-deploy
+  cancel-in-progress: false
+
+jobs:
+  check-and-deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve the current upstream image digest
+        id: upstream
+        run: |
+          token=$(curl -fsSL "https://ghcr.io/token?scope=repository:fluxerapp/fluxer:pull" | jq -r .token)
+          digest=$(curl -fsSL -o /dev/null -D - \
+            -H "Authorization: Bearer $token" \
+            -H "Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json" \
+            https://ghcr.io/v2/fluxerapp/fluxer/manifests/latest \
+            | awk 'tolower($1) == "docker-content-digest:" {print $2}' | tr -d '\r')
+          if [ -z "$digest" ]; then
+            echo "Could not resolve the upstream digest" >&2
+            exit 1
+          fi
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "Upstream :latest is $digest"
+
+      - name: Compare with the last deployed digest
+        id: check
+        env:
+          UPSTREAM_DIGEST: ${{ steps.upstream.outputs.digest }}
+        run: |
+          recorded=""
+          if [ -f upstream-digest.txt ]; then
+            recorded=$(tr -d '[:space:]' < upstream-digest.txt)
+          fi
+          echo "Last deployed: ${recorded:-<none>}"
+          if [ "$recorded" = "$UPSTREAM_DIGEST" ]; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "No upstream change — nothing to do."
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            echo "Upstream changed — deploying."
+          fi
+
+      - name: Set up flyctl
+        if: steps.check.outputs.changed == 'true'
+        uses: superfly/flyctl-actions/setup-flyctl@master
+
+      - name: Deploy to Fly.io
+        if: steps.check.outputs.changed == 'true'
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+        run: flyctl deploy --remote-only
+
+      - name: Record the deployed digest
+        if: steps.check.outputs.changed == 'true'
+        env:
+          UPSTREAM_DIGEST: ${{ steps.upstream.outputs.digest }}
+        run: |
+          echo "$UPSTREAM_DIGEST" > upstream-digest.txt
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add upstream-digest.txt
+          git commit -m "Track upstream fluxer image $UPSTREAM_DIGEST"
+          git push
