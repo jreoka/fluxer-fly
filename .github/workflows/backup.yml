@@ -90,5 +90,19 @@ jobs:
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
         run: |
-          flyctl ssh console -a "$FLY_APP" \
-            -C "ls -t /var/lib/fluxer/backups/*.tar.zst | tail -n +4 | xargs -r rm -f"
+          # flyctl ssh console execs a bare argv (no shell — no pipes or
+          # globs), so list the folder, decide locally, and send back one
+          # plain `rm` command naming the files to delete.
+          mapfile -t names < <(flyctl ssh console -a "$FLY_APP" -C "ls -t /var/lib/fluxer/backups" \
+            | tr -d '\r' | grep -E '^[A-Za-z0-9._-]+\.tar\.zst$' || true)
+          echo "Backups on the machine: ${names[*]:-none}"
+          if [ "${#names[@]}" -gt 3 ]; then
+            args=()
+            for old in "${names[@]:3}"; do
+              args+=("/var/lib/fluxer/backups/$old")
+            done
+            echo "Deleting: ${args[*]}"
+            flyctl ssh console -a "$FLY_APP" -C "rm -f ${args[*]}"
+          else
+            echo "Nothing to prune."
+          fi
