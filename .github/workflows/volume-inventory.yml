@@ -1,0 +1,49 @@
+name: Volume inventory (temporary)
+
+# Temporary read-only inventory for the Fluxer volume migration:
+# prints the app's machines, volumes, on-volume usage, and the flyctl
+# help for the volume fork/create commands. No changes are made.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  inventory:
+    runs-on: ubuntu-latest
+    env:
+      FLY_APP: dill-fluxer
+    steps:
+      - name: Set up flyctl
+        uses: superfly/flyctl-actions/setup-flyctl@master
+
+      - name: Machines and volumes
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+        run: |
+          flyctl version
+          echo '--- machines ---'
+          flyctl machine list -a "$FLY_APP"
+          echo '--- volumes ---'
+          flyctl volumes list -a "$FLY_APP"
+          echo '--- volumes json ---'
+          flyctl volumes list -a "$FLY_APP" --json || true
+
+      - name: Fork and create help
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+        run: |
+          echo '--- volumes fork help ---'
+          flyctl volumes fork --help || true
+          echo '--- volumes create help ---'
+          flyctl volumes create --help || true
+
+      - name: On-volume usage
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+        run: |
+          flyctl ssh console -a "$FLY_APP" -C "df -h /var/lib/fluxer" || true
+          flyctl ssh console -a "$FLY_APP" -C "du -sh /var/lib/fluxer" || true
+          flyctl ssh console -a "$FLY_APP" -C "ls /var/lib/fluxer" || true
