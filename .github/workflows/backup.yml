@@ -77,8 +77,8 @@ jobs:
           GH_TOKEN: ${{ secrets.BACKUP_REPO_TOKEN }}
         run: |
           gh release list --repo "$BACKUP_REPO" --limit 100 \
-            --json tagName,createdAt \
-            --jq 'sort_by(.createdAt) | reverse | .[3:] | .[].tagName' \
+            --json tagName,publishedAt \
+            --jq 'sort_by(.publishedAt) | reverse | .[3:] | .[].tagName' \
           | while read -r old_tag; do
               if [ -n "$old_tag" ]; then
                 echo "Deleting old backup release $old_tag"
