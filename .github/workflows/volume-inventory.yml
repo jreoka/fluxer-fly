@@ -1,8 +1,10 @@
 name: Volume inventory (temporary)
 
-# Temporary read-only inventory for the Fluxer volume migration:
-# prints the app's machines, volumes, on-volume usage, and the flyctl
-# help for the volume fork/create commands. No changes are made.
+# Temporary read-only recon for the Fluxer volume migration. Creates one
+# volume snapshot (a safety artifact in its own right) and TESTS whether
+# a 10 GB volume can be created from a snapshot of the 20 GB volume. The
+# test volume, if created, is deleted again at the end. The production
+# machine and volume are not modified.
 
 on:
   workflow_dispatch:
@@ -15,35 +17,41 @@ jobs:
     runs-on: ubuntu-latest
     env:
       FLY_APP: dill-fluxer
+      SRC_VOL: vol_vly378lwm60mgwp4
     steps:
       - name: Set up flyctl
         uses: superfly/flyctl-actions/setup-flyctl@master
 
-      - name: Machines and volumes
+      - name: Command recon
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
         run: |
-          flyctl version
-          echo '--- machines ---'
-          flyctl machine list -a "$FLY_APP"
-          echo '--- volumes ---'
-          flyctl volumes list -a "$FLY_APP"
-          echo '--- volumes json ---'
-          flyctl volumes list -a "$FLY_APP" --json || true
+          echo '--- ssh sftp help ---'
+          flyctl ssh sftp --help || true
+          echo '--- machine run help (volume flags) ---'
+          flyctl machine run --help | grep -i -A 2 'volume\|image' || true
+          echo '--- volumes snapshots help ---'
+          flyctl volumes snapshots --help || true
 
-      - name: Fork and create help
+      - name: Snapshot the volume and test a 10 GB restore
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
         run: |
-          echo '--- volumes fork help ---'
-          flyctl volumes fork --help || true
-          echo '--- volumes create help ---'
-          flyctl volumes create --help || true
-
-      - name: On-volume usage
-        env:
-          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
-        run: |
-          flyctl ssh console -a "$FLY_APP" -C "df -h /var/lib/fluxer" || true
-          flyctl ssh console -a "$FLY_APP" -C "du -sh /var/lib/fluxer" || true
-          flyctl ssh console -a "$FLY_APP" -C "ls /var/lib/fluxer" || true
+          flyctl volumes snapshots create "$SRC_VOL" -a "$FLY_APP"
+          sleep 10
+          flyctl volumes snapshots list "$SRC_VOL" -a "$FLY_APP"
+          snap=$(flyctl volumes snapshots list "$SRC_VOL" -a "$FLY_APP" --json | python3 -c "import json,sys; d=json.load(sys.stdin); print(d[0]['id'])" || true)
+          echo "Snapshot id: $snap"
+          if [ -z "$snap" ]; then echo 'No snapshot id parsed; stopping test.'; exit 0; fi
+          echo '--- attempt: create 10 GB volume from snapshot ---'
+          if flyctl volumes create fluxer_data --region ord --size 10 --snapshot-id "$snap" --yes --json -a "$FLY_APP" | tee /tmp/newvol.json; then
+            newid=$(python3 -c "import json; print(json.load(open('/tmp/newvol.json'))['id'])" || true)
+            echo "TEST CREATE SUCCEEDED, new volume: $newid"
+            flyctl volumes list -a "$FLY_APP"
+            if [ -n "$newid" ]; then
+              echo "Deleting the test volume $newid"
+              flyctl volumes destroy "$newid" -a "$FLY_APP" --yes || true
+            fi
+          else
+            echo 'TEST CREATE FAILED (smaller-size snapshot restore not allowed)'
+          fi
